@@ -164,13 +164,13 @@ class CheckoutSessionService
         ], $context);
 
         // Build response with calculated totals
-        return $this->buildSessionResponse($cart, $salesChannelContext, $data, $customerId);
+        return $this->buildSessionResponse($sessionId, $cart, $salesChannelContext, $data, $customerId);
     }
 
     /**
      * Update session - updates customer/address if changed
      */
-    public function updateSession(string $sessionId, array $data, Cart $cart, SalesChannelContext $salesChannelContext): array
+    public function updateSession(string $sessionId, array $data, SalesChannelContext $salesChannelContext): array
     {
         $context = $salesChannelContext->getContext();
         
@@ -179,7 +179,9 @@ class CheckoutSessionService
         if (!$session) {
             throw new \RuntimeException('Session not found');
         }
-        
+
+        $cart = $this->cartService->getCart($session->getCartToken(), $salesChannelContext);
+
         // Update customer/address if provided - this will recalculate taxes
         if (isset($data['fulfillment_address'])) {
             if ($session->getCustomerId()) {
@@ -234,13 +236,13 @@ class CheckoutSessionService
             ]
         ], $context);
 
-        return $this->buildSessionResponse($cart, $salesChannelContext, $data, $session->getCustomerId());
+        return $this->buildSessionResponse($sessionId, $cart, $salesChannelContext, $data, $session->getCustomerId());
     }
 
     /**
      * Complete session with payment capture
      */
-    public function completeSession(Cart $cart, array $data, SalesChannelContext $salesChannelContext, string $paymentTokenId, string $provider): array
+    public function completeSession(string $sessionId, Cart $cart, SalesChannelContext $salesChannelContext, string $paymentTokenId, string $provider): array
     {
         $context = $salesChannelContext->getContext();
         
@@ -299,11 +301,8 @@ class CheckoutSessionService
             }
 
             // Update session with order ID
-            $sessionId = $cart->getToken();
-            $criteria = new Criteria();
-            $criteria->addFilter(new EqualsFilter('cartToken', $sessionId));
-            $session = $this->checkoutSessionRepository->search($criteria, $context)->first();
-            
+            $session = $this->checkoutSessionRepository->search(new Criteria([$sessionId]), $context)->first();
+
             if ($session) {
                 $this->checkoutSessionRepository->update([
                 [
@@ -614,7 +613,7 @@ class CheckoutSessionService
         return $paymentMethod ? $paymentMethod->getId() : null;
     }
 
-    private function buildSessionResponse(Cart $cart, SalesChannelContext $salesChannelContext, array $inputData = [], ?string $customerId = null): array
+    private function buildSessionResponse(string $sessionId, Cart $cart, SalesChannelContext $salesChannelContext, array $inputData = [], ?string $customerId = null): array
     {
         $lineItems = [];
         foreach ($cart->getLineItems() as $lineItem) {
@@ -681,7 +680,7 @@ class CheckoutSessionService
         $currency = strtolower($salesChannelContext->getCurrency()->getIsoCode());
 
         return [
-            'id' => $cart->getToken(),
+            'id' => $sessionId,
             'customer_id' => $customerId,
             'status' => 'ready_for_payment',
             'currency' => $currency,

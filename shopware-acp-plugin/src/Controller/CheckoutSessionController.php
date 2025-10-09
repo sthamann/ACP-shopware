@@ -62,11 +62,9 @@ class CheckoutSessionController extends AbstractController
 
             $salesChannelId = $this->checkoutSessionService->resolveSalesChannelId($context);
 
-            $sessionId = Uuid::randomHex();
-            $this->checkoutSessionRepository->create([
+            $this->checkoutSessionRepository->update([
                 [
-                    'id' => $sessionId,
-                    'cartToken' => $response['id'],
+                    'id' => $response['id'],
                     'salesChannelId' => $salesChannelId,
                     'customerId' => $response['customer_id'] ?? null,
                     'status' => $response['status'],
@@ -99,11 +97,8 @@ class CheckoutSessionController extends AbstractController
         if ($error = $this->acpComplianceService->validateApiVersion($request)) {
             return $error;
         }
-        
-        $criteria = new Criteria();
-        $criteria->addFilter(new \Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsFilter('cartToken', $id));
-        
-        $session = $this->checkoutSessionRepository->search($criteria, $context)->first();
+
+        $session = $this->checkoutSessionRepository->search(new Criteria([$id]), $context)->first();
 
         if (!$session) {
             return $this->acpComplianceService->errorResponse(
@@ -133,10 +128,7 @@ class CheckoutSessionController extends AbstractController
             return $error;
         }
         
-        $criteria = new Criteria();
-        $criteria->addFilter(new \Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsFilter('cartToken', $id));
-        
-        $session = $this->checkoutSessionRepository->search($criteria, $context)->first();
+        $session = $this->checkoutSessionRepository->search(new Criteria([$id]), $context)->first();
 
         if (!$session) {
             return $this->acpComplianceService->errorResponse(
@@ -167,7 +159,7 @@ class CheckoutSessionController extends AbstractController
             $cart = new \Shopware\Core\Checkout\Cart\Cart($id, $id);
             $salesChannelContext = $this->checkoutSessionService->getDefaultSalesChannelContext($context);
             
-            $response = $this->checkoutSessionService->updateSession($id, $data, $cart, $salesChannelContext);
+            $response = $this->checkoutSessionService->updateSession($id, $data, $salesChannelContext);
             
             // Add payment provider info
             $response = $this->acpComplianceService->addPaymentProviderInfo($response);
@@ -206,11 +198,8 @@ class CheckoutSessionController extends AbstractController
         if ($error = $this->acpComplianceService->validateRequest($request, $context)) {
             return $error;
         }
-        
-        $criteria = new Criteria();
-        $criteria->addFilter(new \Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsFilter('cartToken', $id));
-        
-        $session = $this->checkoutSessionRepository->search($criteria, $context)->first();
+
+        $session = $this->checkoutSessionRepository->search(new Criteria([$id]), $context)->first();
 
         if (!$session) {
             return $this->acpComplianceService->errorResponse(
@@ -299,8 +288,7 @@ class CheckoutSessionController extends AbstractController
 
         try {
             // Load the actual cart from session data
-            $sessionData = json_decode($session->getData(), true);
-            $cartToken = $sessionData['id'] ?? $id;
+            $cartToken = $session->getCartToken();
             
             // Get sales channel context
             $salesChannelContext = $this->checkoutSessionService->getDefaultSalesChannelContext($context);
@@ -309,7 +297,7 @@ class CheckoutSessionController extends AbstractController
             $cart = $this->checkoutSessionService->getCart($cartToken, $salesChannelContext);
             
             // Complete the session and create order
-            $response = $this->checkoutSessionService->completeSession($cart, $data, $salesChannelContext, $tokenId, $provider);
+            $response = $this->checkoutSessionService->completeSession($session->getId(), $cart, $salesChannelContext, $tokenId, $provider);
             
             // Add payment provider info
             $response = $this->acpComplianceService->addPaymentProviderInfo($response);
@@ -360,11 +348,8 @@ class CheckoutSessionController extends AbstractController
         if ($error = $this->acpComplianceService->validateRequest($request, $context)) {
             return $error;
         }
-        
-        $criteria = new Criteria();
-        $criteria->addFilter(new \Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsFilter('cartToken', $id));
-        
-        $session = $this->checkoutSessionRepository->search($criteria, $context)->first();
+
+        $session = $this->checkoutSessionRepository->search(new Criteria([$id]), $context)->first();
 
         if (!$session) {
             return $this->acpComplianceService->errorResponse(
