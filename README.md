@@ -326,3 +326,7 @@ Visit http://localhost:3000 for a ChatGPT-style interface demonstrating:
 MIT License
 
 ---
+
+## Author
+
+Built by [Stefan Hamann](https://stefan-hamann.de/), co-founder of Shopware and author of the handbook [Agentic Commerce](https://www.agentic-commerce.sh/). More about this project: [ACP for Shopware on agentic-commerce.sh](https://www.agentic-commerce.sh/en/lab/acp-shopware/).
