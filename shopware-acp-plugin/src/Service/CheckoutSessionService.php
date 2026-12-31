@@ -164,13 +164,13 @@ class CheckoutSessionService
         ], $context);
 
         // Build response with calculated totals
-        return $this->buildSessionResponse($cart, $salesChannelContext, $data, $customerId);
+        return $this->buildSessionResponse($sessionId, $cart, $salesChannelContext, $data, $customerId);
     }
 
     /**
      * Update session - updates customer/address if changed
      */
-    public function updateSession(string $sessionId, array $data, Cart $cart, SalesChannelContext $salesChannelContext): array
+    public function updateSession(string $sessionId, array $data, SalesChannelContext $salesChannelContext): array
     {
         $context = $salesChannelContext->getContext();
         
@@ -179,7 +179,9 @@ class CheckoutSessionService
         if (!$session) {
             throw new \RuntimeException('Session not found');
         }
-        
+
+        $cart = $this->cartService->getCart($session->getCartToken(), $salesChannelContext);
+
         // Update customer/address if provided - this will recalculate taxes
         if (isset($data['fulfillment_address'])) {
             if ($session->getCustomerId()) {
@@ -234,95 +236,99 @@ class CheckoutSessionService
             ]
         ], $context);
 
-        return $this->buildSessionResponse($cart, $salesChannelContext, $data, $session->getCustomerId());
+        return $this->buildSessionResponse($sessionId, $cart, $salesChannelContext, $data, $session->getCustomerId());
     }
 
     /**
      * Complete session with payment capture
      */
-    public function completeSession(Cart $cart, array $data, SalesChannelContext $salesChannelContext, string $paymentTokenId, string $provider): array
+    public function completeSession(string $sessionId, Cart $cart, SalesChannelContext $salesChannelContext, string $paymentTokenId, string $provider): array
     {
         $context = $salesChannelContext->getContext();
         
         try {
-            // Get external token
-            $externalToken = $this->paymentTokenService->getExternalTokenById($paymentTokenId, $context);
-
-            if (!$externalToken) {
-                throw new \RuntimeException('Invalid payment token');
+            $session = $this->checkoutSessionRepository->search(new Criteria([$sessionId]), $context)->first();
+            if (!$session || $session->getCartToken() !== $cart->getToken()) {
+                throw new \RuntimeException('Checkout session does not match the cart');
+            }
+            if ($session->getStatus() === 'canceled') {
+                throw new \RuntimeException('Cannot complete a canceled session');
+            }
+            if (in_array($session->getPaymentStatus(), ['captured', 'pending'], true) && $session->getOrderId()) {
+                return json_decode($session->getData(), true, 512, JSON_THROW_ON_ERROR);
             }
 
-            // Verify provider matches
+            $externalToken = $this->paymentTokenService->getExternalTokenById($paymentTokenId, $context);
+            if (!$externalToken || $externalToken->isUsed()
+                || ($externalToken->getExpiresAt() && $externalToken->getExpiresAt() < new \DateTime())) {
+                throw new \RuntimeException('Invalid or already used payment token');
+            }
             if ($externalToken->getProvider() !== $provider) {
                 throw new \RuntimeException('Provider mismatch');
             }
+            if ($externalToken->getCheckoutSessionId() && $externalToken->getCheckoutSessionId() !== $sessionId) {
+                throw new \RuntimeException('Payment token belongs to a different checkout session');
+            }
 
-            // Set appropriate payment method based on provider
             $paymentMethodId = $this->getPaymentMethodForProvider($provider, $context);
             if ($paymentMethodId) {
                 $salesChannelContext = $this->updateSalesChannelContextPayment($salesChannelContext, $paymentMethodId);
-
-                // Add token data to cart for payment handler
                 $cart->addExtension('acp_payment', new ArrayStruct([
                     'external_token' => $externalToken->getExternalToken(),
                     'provider' => $provider,
                     'metadata' => $externalToken->getMetadata()
                 ]));
             }
-
-            // Recalculate cart one final time
             $cart = $this->cartService->recalculate($cart, $salesChannelContext);
-            
-            // Create order via Shopware's order persister
-            $orderId = $this->orderPersister->persist($cart, $salesChannelContext);
 
-            // Send order create webhook
-            $this->webhookService->sendOrderCreateWebhook(
-                $cart->getToken(),
-                $orderId,
-                $this->getOrderUrl($orderId, $salesChannelContext),
-                $context
-            );
-
-            // Perform payment capture based on provider
-            $paymentStatus = 'pending';
-            if ($externalToken) {
-                $paymentStatus = $this->capturePayment($orderId, $externalToken, $salesChannelContext);
-                
-                // Mark token as used
+            // Persist the order identity before capture so a sequential retry reuses it.
+            $orderId = $session->getOrderId();
+            if (!$orderId) {
+                $orderId = $this->orderPersister->persist($cart, $salesChannelContext);
+                $this->checkoutSessionRepository->update([[
+                    'id' => $sessionId, 'orderId' => $orderId, 'status' => 'in_progress',
+                ]], $context);
+            }
+            $paymentStatus = $this->capturePayment($orderId, $externalToken, $salesChannelContext);
+            if (!in_array($paymentStatus, ['captured', 'pending', 'failed'], true)) $paymentStatus = 'failed';
+            $status = $paymentStatus === 'captured' ? 'completed'
+                : ($paymentStatus === 'pending' ? 'in_progress' : 'ready_for_payment');
+            $savedData = json_decode($session->getData(), true, 512, JSON_THROW_ON_ERROR);
+            $response = $this->buildSessionResponse($sessionId, $cart, $salesChannelContext, $savedData, $session->getCustomerId());
+            $response['status'] = $status;
+            $response['payment_status'] = $paymentStatus;
+            if ($paymentStatus === 'captured') {
+                $response['order'] = [
+                    'id' => $orderId,
+                    'checkout_session_id' => $sessionId,
+                    'permalink_url' => $this->getOrderUrl($orderId, $salesChannelContext),
+                ];
+            } else {
+                $response['messages'] = [[
+                    'type' => $paymentStatus === 'failed' ? 'error' : 'info',
+                    'code' => $paymentStatus === 'failed' ? 'payment_declined' : 'payment_pending',
+                    'content_type' => 'plain',
+                    'content' => $paymentStatus === 'failed'
+                        ? 'Payment capture failed. The checkout has not completed.'
+                        : 'Payment capture is pending. The checkout has not completed.',
+                ]];
+            }
+            $this->checkoutSessionRepository->update([[
+                'id' => $sessionId, 'orderId' => $orderId, 'status' => $status,
+                'paymentStatus' => $paymentStatus, 'data' => json_encode($response, JSON_THROW_ON_ERROR),
+            ]], $context);
+            // A pending token is reserved for its existing order; a failed token remains retryable.
+            if ($paymentStatus !== 'failed') {
                 $this->paymentTokenService->markTokenAsUsed(
-                    $externalToken->getExternalToken(),
-                    $externalToken->getProvider(),
-                    $orderId,
-                    $context
+                    $externalToken->getExternalToken(), $provider, $orderId, $context
                 );
             }
-
-            // Update session with order ID
-            $sessionId = $cart->getToken();
-            $criteria = new Criteria();
-            $criteria->addFilter(new EqualsFilter('cartToken', $sessionId));
-            $session = $this->checkoutSessionRepository->search($criteria, $context)->first();
-            
-            if ($session) {
-                $this->checkoutSessionRepository->update([
-                [
-                    'id' => $session->getId(),
-                    'orderId' => $orderId,
-                    'status' => 'completed',
-                ]
-                ], $context);
+            if ($paymentStatus === 'captured') {
+                $this->webhookService->sendOrderCreateWebhook(
+                    $sessionId, $orderId, $response['order']['permalink_url'], $context
+                );
             }
-
-            return [
-                'id' => $cart->getToken(),
-                'status' => 'completed',
-                'order' => [
-                    'id' => $orderId,
-                    'checkout_session_id' => $cart->getToken(),
-                    'permalink_url' => $this->getOrderUrl($orderId, $salesChannelContext)
-                ]
-            ];
+            return $response;
         } catch (\Exception $e) {
             error_log('Order completion error: ' . $e->getMessage());
             throw new \RuntimeException('Failed to complete order: ' . $e->getMessage());
@@ -332,7 +338,7 @@ class CheckoutSessionService
     /**
      * Capture payment using external token
      */
-    private function capturePayment(string $orderId, $externalToken, SalesChannelContext $context): string
+    protected function capturePayment(string $orderId, $externalToken, SalesChannelContext $context): string
     {
         try {
             // Load order
@@ -364,26 +370,8 @@ class CheckoutSessionService
      */
     private function capturePayPalPayment($order, $externalToken, SalesChannelContext $context): string
     {
-        // If SwagPayPal is available, use its handler
-        if ($this->paymentHandlerRegistry) {
-            try {
-                // Get PayPal payment handler
-                $paymentHandler = $this->paymentHandlerRegistry->getPaymentMethodHandler(
-                    $context->getPaymentMethod()->getId()
-                );
-                
-                // If it's a PayPal handler, it should handle the vault token
-                // The actual implementation would depend on SwagPayPal's API
-                
-                // For now, we'll mark it as captured since the actual implementation
-                // would require SwagPayPal's specific services
-                return 'captured';
-            } catch (\Exception $e) {
-                error_log('PayPal handler not available: ' . $e->getMessage());
-            }
-        }
-        
-        // Fallback: mark as pending for manual processing
+        // A registered handler is not proof of capture. Until an adapter actually
+        // invokes the PSP and verifies its result, keep this order pending.
         return 'pending';
     }
 
@@ -406,7 +394,7 @@ class CheckoutSessionService
         // For now, return pending
         return 'pending';
     }
-    
+
     /**
      * Create or update customer with address
      */
@@ -614,7 +602,7 @@ class CheckoutSessionService
         return $paymentMethod ? $paymentMethod->getId() : null;
     }
 
-    private function buildSessionResponse(Cart $cart, SalesChannelContext $salesChannelContext, array $inputData = [], ?string $customerId = null): array
+    private function buildSessionResponse(string $sessionId, Cart $cart, SalesChannelContext $salesChannelContext, array $inputData = [], ?string $customerId = null): array
     {
         $lineItems = [];
         foreach ($cart->getLineItems() as $lineItem) {
@@ -681,7 +669,7 @@ class CheckoutSessionService
         $currency = strtolower($salesChannelContext->getCurrency()->getIsoCode());
 
         return [
-            'id' => $cart->getToken(),
+            'id' => $sessionId,
             'customer_id' => $customerId,
             'status' => 'ready_for_payment',
             'currency' => $currency,
