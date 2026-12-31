@@ -1,0 +1,15 @@
+name: Checkout regressions
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  checkout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: php --version
+      - run: php tests/php/checkout-regression.php
+      - run: find shopware-acp-plugin/src -name '*.php' -print0 | xargs -0 -n1 php -l

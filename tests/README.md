@@ -1,5 +1,11 @@
 # ACP Plugin Test Suite
 
+## Local checkout regressions
+
+Run `php tests/php/checkout-regression.php` from the repository root. This requires PHP with SimpleXML and no server credentials. The suite runs the actual plugin controller and checkout service with in-memory Shopware collaborators. It checks stable session IDs, update and cancel routing, capture outcomes, sequential retries, token binding and the controller service definition. It does not boot Shopware, use a real database, invoke a PSP or send webhooks. The existing Docker/API tests below remain the integration check for a running installation.
+
+A session completes only after capture returns `captured`. Pending capture returns `in_progress`; failed capture returns `ready_for_payment` with `payment_status: failed`. Unconfirmed responses do not expose a paid order or emit the order-create webhook. Pending tokens remain reserved, and sequential completion retries reuse the existing order. The current provider placeholders remain pending until an actual capture adapter is implemented. Merely finding a PayPal handler does not establish payment capture.
+
 This directory contains comprehensive test scripts for managing the Docker container, installing the plugin, and running **ACP-compliant tests** with full protocol validation and multi-provider support.
 
 ## 🎉 Full ACP Compliance Testing

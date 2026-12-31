@@ -44,7 +44,7 @@ class WebhookService
     /**
      * Send order update webhook
      */
-    public function sendOrderUpdateWebhook(string $checkoutSessionId, string $orderId, string $permalinkUrl, string $status, array $refunds = [], Context $context): void
+    public function sendOrderUpdateWebhook(string $checkoutSessionId, string $orderId, string $permalinkUrl, string $status, array $refunds, Context $context): void
     {
         $webhookUrl = $this->getWebhookUrl($context);
         if (!$webhookUrl) {
